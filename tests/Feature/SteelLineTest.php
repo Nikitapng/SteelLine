@@ -1,6 +1,8 @@
 <?php
 
+use App\Models\Equipment;
 use App\Models\Repair;
+use App\Models\RepairStatusHistory;
 use App\Models\Status;
 use App\Models\User;
 use Livewire\Livewire;
@@ -207,4 +209,131 @@ test('профиль открывается и сохраняет ФИО', funct
     $fresh = $this->user->fresh();
     expect($fresh->fullName())->toBe('Сидоров Сергей Сергеевич');
     expect($fresh->tel)->toBe('+7 900 555-44-33');
+});
+
+test('фильтр по приоритету в панели главного механика', function () {
+    makeRepair($this->user, ['priority' => 'плановый', 'inventory' => '001111']);
+    makeRepair($this->user, ['priority' => 'срочный', 'inventory' => '002222']);
+    makeRepair($this->user, ['priority' => 'аварийный', 'inventory' => '003333']);
+
+    Livewire::actingAs($this->admin)->test('pages::admin.repairs')
+        ->assertSee(['001111', '002222', '003333'])
+        ->set('priorityFilter', 'аварийный')
+        ->assertSee('003333')
+        ->assertDontSee(['001111', '002222'])
+        ->set('priorityFilter', 'срочный')
+        ->assertSee('002222')
+        ->assertDontSee(['001111', '003333'])
+        ->set('priorityFilter', '')
+        ->assertSee(['001111', '002222', '003333']);
+});
+
+test('аварийные заявки выводятся первыми, остальные по дате ремонта', function () {
+    makeRepair($this->user, ['priority' => 'плановый', 'date' => now()->addDays(10), 'inventory' => '001111']);
+    makeRepair($this->user, ['priority' => 'срочный', 'date' => now()->addDays(2), 'inventory' => '002222']);
+    makeRepair($this->user, ['priority' => 'аварийный', 'date' => now()->addDays(15), 'inventory' => '003333']);
+    makeRepair($this->user, ['priority' => 'аварийный', 'date' => now()->addDays(5), 'inventory' => '004444']);
+
+    $this->actingAs($this->admin)->get('/admin/repairs')
+        ->assertOk()
+        ->assertSeeInOrder(['004444', '003333', '002222', '001111']);
+
+    $this->actingAs($this->user)->get('/repairs')
+        ->assertOk()
+        ->assertSeeInOrder(['004444', '003333', '002222', '001111']);
+});
+
+test('сотрудник может отозвать свою новую заявку, но не чужую и не в работе', function () {
+    $otherUser = User::factory()->create(['login' => 'petr']);
+    $inWorkId = Status::where('title', 'в работе')->value('id');
+
+    $ownNew = makeRepair($this->user, ['inventory' => '001111']);
+    $ownInWork = makeRepair($this->user, ['inventory' => '002222', 'status_id' => $inWorkId]);
+    $otherNew = makeRepair($otherUser, ['inventory' => '003333']);
+
+    $this->actingAs($this->user)->get('/repairs')
+        ->assertOk()
+        ->assertSee('Отозвать');
+
+    Livewire::actingAs($this->user)->test('pages::repairs.index')
+        ->call('withdraw', $ownNew->id)
+        ->assertHasNoErrors();
+    expect($ownNew->fresh())->toBeNull();
+
+    Livewire::actingAs($this->user)->test('pages::repairs.index')
+        ->call('withdraw', $otherNew->id)
+        ->assertForbidden();
+    expect($otherNew->fresh())->not->toBeNull();
+
+    Livewire::actingAs($this->user)->test('pages::repairs.index')
+        ->call('withdraw', $ownInWork->id)
+        ->assertForbidden();
+    expect($ownInWork->fresh())->not->toBeNull();
+});
+
+test('оборудование берётся из базы и фильтруется по выбранному цеху', function () {
+    expect(Equipment::count())->toBeGreaterThan(0);
+
+    Livewire::actingAs($this->user)->test('pages::repairs.create')
+        ->set('workshop', 'Доменный цех')
+        ->assertSee('Доменная печь')
+        ->assertDontSee('Прокатный стан')
+        ->set('workshop', 'Прокатный цех')
+        ->assertSee('Прокатный стан')
+        ->assertDontSee('Доменная печь')
+        ->set('equipment', 'Прокатный стан')
+        ->assertSet('inventory', '004512');
+
+    // Нельзя подставить оборудование из другого цеха
+    Livewire::actingAs($this->user)->test('pages::repairs.create')
+        ->set('workshop', 'Литейный цех')
+        ->set('equipment', 'Доменная печь')
+        ->set('inventory', '001011')
+        ->set('priority', 'плановый')
+        ->set('date', now()->addDay()->toDateString())
+        ->set('description', 'Проверка валидации оборудования другого цеха')
+        ->call('save')
+        ->assertHasErrors(['equipment']);
+});
+
+test('история изменений статуса сохраняется и отображается на карточке', function () {
+    $repair = makeRepair($this->user);
+    $inWork = Status::where('title', 'в работе')->value('id');
+    $done = Status::where('title', 'выполнена')->value('id');
+
+    Livewire::actingAs($this->admin)->test('pages::admin.repairs')
+        ->set("statusIds.{$repair->id}", $inWork)
+        ->set("comments.{$repair->id}", 'Бригада выехала')
+        ->call('save', $repair->id)
+        ->assertHasNoErrors()
+        ->set("statusIds.{$repair->id}", $done)
+        ->set("comments.{$repair->id}", 'Ремонт завершён')
+        ->call('save', $repair->id)
+        ->assertHasNoErrors();
+
+    $histories = RepairStatusHistory::where('repair_id', $repair->id)->orderBy('id')->get();
+    expect($histories)->toHaveCount(2);
+    expect($histories[0]->user_id)->toBe($this->admin->id);
+    expect($histories[0]->oldStatus->title)->toBe('новая');
+    expect($histories[0]->newStatus->title)->toBe('в работе');
+    expect($histories[1]->oldStatus->title)->toBe('в работе');
+    expect($histories[1]->newStatus->title)->toBe('выполнена');
+
+    $this->actingAs($this->admin)->get('/admin/repairs')
+        ->assertOk()
+        ->assertSee(['История изменений статуса', $this->admin->fullName(), 'новая → в работе', 'в работе → выполнена']);
+
+    $this->actingAs($this->user)->get('/repairs')
+        ->assertOk()
+        ->assertSee(['История изменений статуса', $this->admin->fullName(), 'новая → в работе', 'в работе → выполнена']);
+});
+
+test('своя страница ошибки 403 отображается в стиле сайта со ссылкой на главную', function () {
+    $this->actingAs($this->user)->get('/admin/repairs')
+        ->assertForbidden()
+        ->assertSee(['Ошибка 403', 'Доступ запрещён', 'На главную', route('home')]);
+
+    $this->actingAs($this->admin)->get('/repairs/create')
+        ->assertForbidden()
+        ->assertSee(['Ошибка 403', 'Доступ запрещён', 'На главную']);
 });

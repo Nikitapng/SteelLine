@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Equipment;
 use App\Models\Repair;
 use App\Models\Status;
 use Illuminate\Validation\Rule;
@@ -14,11 +15,44 @@ new #[Title('Заявка на ремонт')] class extends Component {
     public string $date = '';
     public string $description = '';
 
+    public function updatedWorkshop(): void
+    {
+        $this->equipment = '';
+        $this->inventory = '';
+    }
+
+    public function updatedEquipment(string $value): void
+    {
+        $inventory = Equipment::where('workshop', $this->workshop)
+            ->where('name', $value)
+            ->value('inventory');
+
+        if ($inventory !== null) {
+            $this->inventory = $inventory;
+        }
+    }
+
+    public function with(): array
+    {
+        return [
+            'workshops' => Equipment::query()
+                ->select('workshop')
+                ->distinct()
+                ->pluck('workshop'),
+            'equipmentList' => $this->workshop !== ''
+                ? Equipment::where('workshop', $this->workshop)->orderBy('name')->get()
+                : collect(),
+        ];
+    }
+
     protected function rules(): array
     {
         return [
-            'workshop' => ['required', Rule::in(Repair::WORKSHOPS)],
-            'equipment' => ['required', Rule::in(Repair::EQUIPMENT)],
+            'workshop' => ['required', Rule::exists('equipment', 'workshop')],
+            'equipment' => [
+                'required',
+                Rule::exists('equipment', 'name')->where('workshop', $this->workshop),
+            ],
             'inventory' => ['required', 'regex:/^\d{6}$/'],
             'priority' => ['required', Rule::in(Repair::PRIORITIES)],
             'date' => ['required', 'date', 'after_or_equal:today'],
@@ -43,17 +77,21 @@ new #[Title('Заявка на ремонт')] class extends Component {
     <flux:subheading class="mb-6">Опишите неисправность — главный механик примет заявку в работу.</flux:subheading>
 
     <form wire:submit="save" class="grid gap-6 sm:grid-cols-2">
-        <flux:select wire:model="workshop" label="Цех" required>
+        <flux:select wire:model.live="workshop" label="Цех" required>
             <flux:select.option value="">Выберите цех</flux:select.option>
-            @foreach (\App\Models\Repair::WORKSHOPS as $item)
+            @foreach ($workshops as $item)
                 <flux:select.option :value="$item">{{ $item }}</flux:select.option>
             @endforeach
         </flux:select>
 
-        <flux:select wire:model="equipment" label="Оборудование" required>
-            <flux:select.option value="">Выберите оборудование</flux:select.option>
-            @foreach (\App\Models\Repair::EQUIPMENT as $item)
-                <flux:select.option :value="$item">{{ $item }}</flux:select.option>
+        <flux:select wire:model.live="equipment" label="Оборудование" :disabled="$workshop === ''" required>
+            <flux:select.option value="">
+                {{ $workshop === '' ? 'Сначала выберите цех' : 'Выберите оборудование' }}
+            </flux:select.option>
+            @foreach ($equipmentList as $item)
+                <flux:select.option :value="$item->name">
+                    {{ $item->name }} (инв. № {{ $item->inventory }})
+                </flux:select.option>
             @endforeach
         </flux:select>
 

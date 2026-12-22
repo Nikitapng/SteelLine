@@ -20,6 +20,8 @@ class DatabaseSeeder extends Seeder
             Status::firstOrCreate(['title' => $title]);
         }
 
+        $this->call(EquipmentSeeder::class);
+
         // role не входит в Fillable (защита от mass assignment), поэтому forceFill
         User::firstOrNew(['login' => 'administrator'])->forceFill([
             'lastname' => 'Главный',

@@ -41,5 +41,29 @@
         @endif
     </dl>
 
+    @if ($repair->relationLoaded('statusHistories') && $repair->statusHistories->isNotEmpty())
+        <div class="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-700">
+            <div class="mb-2 text-xs font-medium text-zinc-500">История изменений статуса</div>
+            <ul class="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+                @foreach ($repair->statusHistories as $history)
+                    <li class="flex flex-wrap gap-x-2 gap-y-0.5">
+                        <time datetime="{{ $history->created_at->toIso8601String() }}" class="text-zinc-500">
+                            {{ $history->created_at->format('d.m.Y H:i') }}
+                        </time>
+                        <span class="font-medium text-zinc-700 dark:text-zinc-300">
+                            {{ $history->user?->fullName() ?? 'Система' }}:
+                        </span>
+                        <span>
+                            {{ $history->oldStatus?->title ?? '—' }} → {{ $history->newStatus->title }}
+                        </span>
+                        @if ($history->comment)
+                            <span class="text-zinc-500 break-words">({{ $history->comment }})</span>
+                        @endif
+                    </li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
+
     {{ $actions ?? '' }}
 </article>
